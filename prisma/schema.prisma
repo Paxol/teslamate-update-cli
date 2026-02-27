@@ -1,0 +1,47 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Charge {
+  id                 Int             @id @map("id")
+  date               DateTime        @map("date")
+  chargeEnergyAdded Decimal         @map("charge_energy_added")
+  chargerPhases      Int?            @map("charger_phases")
+  chargerPower       Int             @map("charger_power")
+  chargerActualCurrent Int?          @map("charger_actual_current")
+  chargerVoltage     Int?            @map("charger_voltage")
+  chargingProcessId  Int?            @map("charging_process_id")
+  chargingProcess    ChargingProcess? @relation(fields: [chargingProcessId], references: [id])
+
+  @@map("charges")
+}
+
+model Geofence {
+  id           Int              @id @map("id")
+  name         String           @map("name")
+  costPerUnit  Decimal?        @map("cost_per_unit")
+  chargingProcesses ChargingProcess[]
+
+  @@map("geofences")
+}
+
+model ChargingProcess {
+  id              Int       @id @map("id")
+  startDate       DateTime  @map("start_date")
+  endDate         DateTime? @map("end_date")
+  geofenceId      Int       @map("geofence_id")
+  cost            Decimal?  @map("cost")
+  chargeEnergyUsed Decimal? @map("charge_energy_used")
+  geofence        Geofence  @relation(fields: [geofenceId], references: [id])
+  charges         Charge[]
+
+  @@map("charging_processes")
+}
