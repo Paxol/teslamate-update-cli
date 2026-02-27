@@ -1,4 +1,5 @@
 import { PrismaClient, ChargingProcess } from '@prisma/client';
+import { endOfDay } from 'date-fns';
 import inquirer from 'inquirer';
 
 const prisma = new PrismaClient();
@@ -14,10 +15,12 @@ function roundToTwoDecimals(value: number): number {
  * Parses a date string in YYYY-MM-DD format
  */
 function parseDate(input: string): Date {
+  const offset = new Date().getTimezoneOffset();
   const date = new Date(input + 'T00:00:00.000Z');
   if (isNaN(date.getTime())) {
     throw new Error(`Invalid date format: ${input}. Please use YYYY-MM-DD format.`);
   }
+  date.setMinutes(date.getMinutes() + offset);
   return date;
 }
 
@@ -25,7 +28,8 @@ function parseDate(input: string): Date {
  * Main CLI function
  */
 async function main() {
-  console.log('\n=== Charging Process Cost Updater ===\n');
+  const isDryRun = process.argv.includes('--dry-run');
+  console.log(`\n=== Charging Process Cost Updater ${isDryRun ? '(DRY RUN)' : ''} ===\n`);
 
   // Step 1: Ask for start date
   const startDateAnswer = await inquirer.prompt<{ startDate: string }>([
@@ -68,8 +72,8 @@ async function main() {
   ]);
 
   const startDate = parseDate(startDateAnswer.startDate);
-  const endDate = parseDate(endDateAnswer.endDate);
-
+  const endDate = endOfDay(parseDate(endDateAnswer.endDate));
+  
   if (startDate > endDate) {
     console.error('\nError: Start date must be before or equal to end date.\n');
     process.exit(1);
@@ -123,7 +127,13 @@ async function main() {
       startDate: {
         gte: startDate,
         lte: endDate
+      },
+      chargeEnergyUsed: {
+        not: null
       }
+    },
+    orderBy: {
+      id: 'desc'
     },
     include: {
       charges: true
@@ -131,29 +141,32 @@ async function main() {
   });
 
   // Also include processes that started before but ended within the range
-  const overlappingProcesses = await prisma.chargingProcess.findMany({
-    where: {
-      geofenceId: geofenceId,
-      startDate: {
-        lt: startDate
-      },
-      endDate: {
-        gte: startDate,
-        lte: endDate
-      }
-    },
-    include: {
-      charges: true
-    }
-  });
+  // const overlappingProcesses = await prisma.chargingProcess.findMany({
+  //   where: {
+  //     geofenceId: geofenceId,
+  //     startDate: {
+  //       lt: startDate
+  //     },
+  //     endDate: {
+  //       gte: startDate,
+  //       lte: endDate
+  //     },
+  //     chargeEnergyUsed: {
+  //       not: null
+  //     }
+  //   },
+  //   include: {
+  //     charges: true
+  //   }
+  // });
 
   // Combine and deduplicate
   const allProcesses = [...chargingProcesses];
-  for (const proc of overlappingProcesses) {
-    if (!allProcesses.some(p => p.id === proc.id)) {
-      allProcesses.push(proc);
-    }
-  }
+  // for (const proc of overlappingProcesses) {
+  //   if (!allProcesses.some(p => p.id === proc.id)) {
+  //     allProcesses.push(proc);
+  //   }
+  // }
 
   if (allProcesses.length === 0) {
     console.log('\nNo charging processes found for the selected criteria.\n');
@@ -183,6 +196,9 @@ async function main() {
       name: 'totalCost',
       message: '\nEnter the total cost for this period:',
       validate: (input: string) => {
+        if (input.includes(',')) {
+          return 'Please use a dot (.) as decimal separator';
+        }
         const cost = parseFloat(input);
         if (isNaN(cost)) {
           return 'Please enter a valid number';
@@ -198,35 +214,42 @@ async function main() {
   const totalCost = parseFloat(costAnswer.totalCost);
 
   console.log(`\nTotal cost entered: $${totalCost.toFixed(2)}`);
-  console.log('Updating costs proportionally based on ChargeEnergyUsed...\n');
+  console.log(`${isDryRun ? 'Simulating' : 'Updating'} costs proportionally based on ChargeEnergyUsed...\n`);
 
   // Step 7: Update each charging process proportionally
   let updatedCount = 0;
+  let updatedTotalCost = 0;
   const updatePromises: Promise<ChargingProcess>[] = [];
 
   for (const process of allProcesses) {
     const chargeEnergyUsed = process.chargeEnergyUsed ? Number(process.chargeEnergyUsed) : 0;
-    
+
     if (chargeEnergyUsed > 0) {
       // Calculate proportional cost
       const proportion = chargeEnergyUsed / totalChargeEnergyUsed;
       const proportionalCost = roundToTwoDecimals(totalCost * proportion);
 
-      updatePromises.push(
-        prisma.chargingProcess.update({
-          where: { id: process.id },
-          data: { cost: proportionalCost }
-        })
-      );
+      updatedTotalCost += proportionalCost;
 
-      console.log(`  Process ID ${process.id}: $${proportionalCost.toFixed(2)} (${chargeEnergyUsed} kWh, ${(proportion * 100).toFixed(2)}%)`);
+      if (!isDryRun) {
+        updatePromises.push(
+          prisma.chargingProcess.update({
+            where: { id: process.id },
+            data: { cost: proportionalCost }
+          })
+        );
+      }
+
+      console.log(`  ${process.startDate.toLocaleString()}: ${proportionalCost.toFixed(2)} (${chargeEnergyUsed} kWh, ${(proportion * 100).toFixed(2)}%)`);
       updatedCount++;
     }
   }
 
-  await Promise.all(updatePromises);
+  if (!isDryRun) {
+    await Promise.all(updatePromises);
+  }
 
-  console.log(`\n✓ Successfully updated ${updatedCount} charging process(es)\n`);
+  console.log(`\n${isDryRun ? '✓ Simulation completed' : '✓ Successfully updated'} ${updatedCount} charging process(es)\nNew total cost is ${updatedTotalCost.toFixed(2)}`);
 
   // Ask if user wants to update another range
   const continueAnswer = await inquirer.prompt<{ continue: string }>([

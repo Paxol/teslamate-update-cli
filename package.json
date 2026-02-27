@@ -5,8 +5,8 @@
   "main": "index.js",
   "scripts": {
     "build": "tsc",
-    "start": "node dist/index.js",
-    "dev": "tsx src/index.ts",
+    "start": "dotenv -c -- node dist/index.js",
+    "dev": "dotenv -c -- tsx src/index.ts --dry-run",
     "db:generate": "prisma generate",
     "db:push": "prisma db push"
   },
@@ -16,10 +16,12 @@
   "packageManager": "pnpm@10.28.1",
   "dependencies": {
     "@prisma/client": "^6.19.2",
+    "date-fns": "^4.1.0",
     "inquirer": "^13.3.0"
   },
   "devDependencies": {
     "@types/node": "^25.3.2",
+    "dotenv-cli": "^11.0.0",
     "prisma": "^6.19.2",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3"
