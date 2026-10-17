@@ -1,6 +1,7 @@
 import { PrismaClient, ChargingProcess } from '@prisma/client';
 import { endOfDay } from 'date-fns';
 import inquirer from 'inquirer';
+import { parseArgs } from 'node:util';
 
 const prisma = new PrismaClient();
 
@@ -24,55 +25,69 @@ function parseDate(input: string): Date {
   return date;
 }
 
+type Validator = (input: string) => true | string;
+
+interface CliOptions {
+  startDate?: string;
+  endDate?: string;
+  geofenceId?: string;
+  totalCost?: string;
+}
+
+/**
+ * Validates a date string in YYYY-MM-DD format
+ */
+function validateDate(input: string): true | string {
+  const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+  if (!dateRegex.test(input)) {
+    return 'Please enter a valid date in YYYY-MM-DD format';
+  }
+  const date = new Date(input + 'T00:00:00.000Z');
+  if (isNaN(date.getTime())) {
+    return 'Please enter a valid date';
+  }
+  return true;
+}
+
+/**
+ * Uses the value passed on the command line if present, otherwise prompts for it
+ */
+async function resolveInput(
+  flag: string,
+  provided: string | undefined,
+  message: string,
+  validate: Validator
+): Promise<string> {
+  if (provided !== undefined) {
+    const result = validate(provided);
+    if (result !== true) {
+      throw new Error(`--${flag} ${provided}: ${result}`);
+    }
+    console.log(`${message} ${provided}`);
+    return provided;
+  }
+  const answer = await inquirer.prompt<{ value: string }>([
+    { type: 'input', name: 'value', message, validate }
+  ]);
+  return answer.value;
+}
+
 /**
  * Main CLI function
  */
-async function main() {
-  const isDryRun = process.argv.includes('--dry-run');
+async function main(isDryRun: boolean, options: CliOptions) {
+  const isNonInteractive = [options.startDate, options.endDate, options.geofenceId, options.totalCost]
+    .every(value => value !== undefined);
   console.log(`\n=== Charging Process Cost Updater ${isDryRun ? '(DRY RUN)' : ''} ===\n`);
 
   // Step 1: Ask for start date
-  const startDateAnswer = await inquirer.prompt<{ startDate: string }>([
-    {
-      type: 'input',
-      name: 'startDate',
-      message: 'Enter start date (YYYY-MM-DD):',
-      validate: (input: string) => {
-        const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-        if (!dateRegex.test(input)) {
-          return 'Please enter a valid date in YYYY-MM-DD format';
-        }
-        const date = new Date(input + 'T00:00:00.000Z');
-        if (isNaN(date.getTime())) {
-          return 'Please enter a valid date';
-        }
-        return true;
-      }
-    }
-  ]);
+  const startDateInput = await resolveInput('start-date', options.startDate, 'Enter start date (YYYY-MM-DD):', validateDate);
 
   // Step 2: Ask for end date
-  const endDateAnswer = await inquirer.prompt<{ endDate: string }>([
-    {
-      type: 'input',
-      name: 'endDate',
-      message: 'Enter end date (YYYY-MM-DD):',
-      validate: (input: string) => {
-        const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-        if (!dateRegex.test(input)) {
-          return 'Please enter a valid date in YYYY-MM-DD format';
-        }
-        const date = new Date(input + 'T00:00:00.000Z');
-        if (isNaN(date.getTime())) {
-          return 'Please enter a valid date';
-        }
-        return true;
-      }
-    }
-  ]);
+  const endDateInput = await resolveInput('end-date', options.endDate, 'Enter end date (YYYY-MM-DD):', validateDate);
 
-  const startDate = parseDate(startDateAnswer.startDate);
-  const endDate = endOfDay(parseDate(endDateAnswer.endDate));
+  const startDate = parseDate(startDateInput);
+  const endDate = endOfDay(parseDate(endDateInput));
   
   if (startDate > endDate) {
     console.error('\nError: Start date must be before or equal to end date.\n');
@@ -97,25 +112,18 @@ async function main() {
   });
 
   // Step 4: Ask user to select a geofence
-  const geofenceAnswer = await inquirer.prompt<{ geofenceId: string }>([
-    {
-      type: 'input',
-      name: 'geofenceId',
-      message: '\nEnter the geofence ID:',
-      validate: (input: string) => {
-        const id = parseInt(input, 10);
-        if (isNaN(id)) {
-          return 'Please enter a valid number';
-        }
-        if (!geofences.some(gf => gf.id === id)) {
-          return 'Please enter a valid geofence ID from the list';
-        }
-        return true;
-      }
+  const geofenceInput = await resolveInput('geofence-id', options.geofenceId, '\nEnter the geofence ID:', (input: string) => {
+    const id = parseInt(input, 10);
+    if (isNaN(id)) {
+      return 'Please enter a valid number';
     }
-  ]);
+    if (!geofences.some(gf => gf.id === id)) {
+      return 'Please enter a valid geofence ID from the list';
+    }
+    return true;
+  });
 
-  const geofenceId = parseInt(geofenceAnswer.geofenceId, 10);
+  const geofenceId = parseInt(geofenceInput, 10);
   const selectedGeofence = geofences.find(gf => gf.id === geofenceId)!;
 
   console.log(`\nSelected geofence: ${selectedGeofence.name}`);
@@ -190,28 +198,21 @@ async function main() {
   }
 
   // Step 6: Ask for total cost
-  const costAnswer = await inquirer.prompt<{ totalCost: string }>([
-    {
-      type: 'input',
-      name: 'totalCost',
-      message: '\nEnter the total cost for this period:',
-      validate: (input: string) => {
-        if (input.includes(',')) {
-          return 'Please use a dot (.) as decimal separator';
-        }
-        const cost = parseFloat(input);
-        if (isNaN(cost)) {
-          return 'Please enter a valid number';
-        }
-        if (cost < 0) {
-          return 'Cost cannot be negative';
-        }
-        return true;
-      }
+  const costInput = await resolveInput('total-cost', options.totalCost, '\nEnter the total cost for this period:', (input: string) => {
+    if (input.includes(',')) {
+      return 'Please use a dot (.) as decimal separator';
     }
-  ]);
+    const cost = parseFloat(input);
+    if (isNaN(cost)) {
+      return 'Please enter a valid number';
+    }
+    if (cost < 0) {
+      return 'Cost cannot be negative';
+    }
+    return true;
+  });
 
-  const totalCost = parseFloat(costAnswer.totalCost);
+  const totalCost = parseFloat(costInput);
 
   console.log(`\nTotal cost entered: $${totalCost.toFixed(2)}`);
   console.log(`${isDryRun ? 'Simulating' : 'Updating'} costs proportionally based on ChargeEnergyUsed...\n`);
@@ -251,6 +252,15 @@ async function main() {
 
   console.log(`\n${isDryRun ? '✓ Simulation completed' : '✓ Successfully updated'} ${updatedCount} charging process(es)\nNew total cost is ${updatedTotalCost.toFixed(2)}`);
 
+  if (isDryRun) {
+    console.log('\nTo apply these changes, run (after `pnpm build`):');
+    console.log(`  pnpm start --start-date ${startDateInput} --end-date ${endDateInput} --geofence-id ${geofenceId} --total-cost ${totalCost}\n`);
+  }
+
+  if (isNonInteractive) {
+    return;
+  }
+
   // Ask if user wants to update another range
   const continueAnswer = await inquirer.prompt<{ continue: string }>([
     {
@@ -263,14 +273,29 @@ async function main() {
   ]);
 
   if (continueAnswer.continue === 'Yes') {
-    await main();
+    await main(isDryRun, {});
   } else {
     console.log('Goodbye!\n');
   }
 }
 
 // Run the CLI
-main()
+const { values: args } = parseArgs({
+  options: {
+    'dry-run': { type: 'boolean', default: false },
+    'start-date': { type: 'string' },
+    'end-date': { type: 'string' },
+    'geofence-id': { type: 'string' },
+    'total-cost': { type: 'string' }
+  }
+});
+
+main(args['dry-run'], {
+  startDate: args['start-date'],
+  endDate: args['end-date'],
+  geofenceId: args['geofence-id'],
+  totalCost: args['total-cost']
+})
   .catch((error) => {
     console.error('\nError:', error.message);
     process.exit(1);
